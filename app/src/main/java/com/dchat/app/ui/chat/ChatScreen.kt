@@ -1153,6 +1153,10 @@ if (s0.apiKey.isBlank()) {
 
         val steps = mutableListOf<Step>().apply { addAll(carriedSteps) }
         val indexPos = HashMap<Int, Int>()
+        // 流式文本缓冲：delta 只往 StringBuilder 追加，避免每个 chunk 都做 O(n) 字符串拼接；
+        // 真正写入 Step 只在 push（约 15fps）时做一次。
+        val textBuffers = HashMap<Int, StringBuilder>()
+        val dirtyBlocks = HashSet<Int>()
         // 缓存阶段 A：本轮最近一次 assistant 原始 content 块，用于历史原样回放
         var lastAssistantRaw = ""
         // D97：本轮实际追加的工具链放在 composable 级 liveRawChain 里（停止时要读它补配对）
@@ -1168,8 +1172,21 @@ if (s0.apiKey.isBlank()) {
 if (!done && refusal != null) return
             // 流式时按 ~30fps 节流，避免每chunk 都重建整张列
 val now = android.os.SystemClock.elapsedRealtime()
-            if (!done && now - lastPushAt < 33) return
+            if (!done && now - lastPushAt < 66) return
             lastPushAt = now
+            // 只把本帧有增量的块从缓冲刷进 steps（每块一次 toString，不再逐 delta 拼接）
+            if (dirtyBlocks.isNotEmpty()) {
+                dirtyBlocks.forEach { idx ->
+                    val pos = indexPos[idx] ?: return@forEach
+                    val buf = textBuffers[idx] ?: return@forEach
+                    steps[pos] = when (val st = steps[pos]) {
+                        is Step.Thinking -> st.copy(text = buf.toString())
+                        is Step.Text -> st.copy(text = buf.toString())
+                        else -> st
+                    }
+                }
+                dirtyBlocks.clear()
+            }
             // 收尾时丢掉「空的思考块」：某些轮次服务端只发 thinking 块的 signature、
             // 正文为空，卡片会永远显示「正在思考…」
             if (done) steps.removeAll { it is Step.Thinking && it.text.isBlank() }
@@ -1546,16 +1563,21 @@ val ToolLoop = object {
                                             is ApiEvent.BlockStart -> {
                                                 steps.add(ev.step)
                                                 indexPos[ev.index] = steps.lastIndex
+                                                textBuffers[ev.index] = StringBuilder(
+                                                    when (val st = ev.step) {
+                                                        is Step.Thinking -> st.text
+                                                        is Step.Text -> st.text
+                                                        else -> ""
+                                                    }
+                                                )
+                                                dirtyBlocks.add(ev.index)
                                                 push(false)
                                             }
 
                                             is ApiEvent.Delta -> {
-                                                val pos = indexPos[ev.index] ?: return@launch
-                                                steps[pos] = when (val st = steps[pos]) {
-                                                    is Step.Thinking -> st.copy(text = st.text + ev.text)
-                                                    is Step.Text -> st.copy(text = st.text + ev.text)
-                                                    else -> st
-                                                }
+                                                if (indexPos[ev.index] == null) return@launch
+                                                textBuffers.getOrPut(ev.index) { StringBuilder() }.append(ev.text)
+                                                dirtyBlocks.add(ev.index)
                                                 push(false)
                                             }
 

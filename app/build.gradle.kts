@@ -14,8 +14,8 @@ android {
         applicationId = "com.dchat.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.0.10"
+        versionCode = 13
+        versionName = "1.0.11"
         // Chaquopy 的 Python 解释器是 native 组件：只打 arm64（用户要求的设备范围）
         ndk {
             abiFilters += listOf("arm64-v8a")

@@ -163,18 +163,21 @@ private fun MdTable(header: List<AnnotatedString>, rows: List<List<AnnotatedStri
     }
     // 按内容测量每列自然宽度：表头与内容取最大值，再夹在 [44dp, 240dp] 之间。
     // 表头和所有行共用同一套列宽，所以短列（日期）不会被拉宽，长列到 240dp 才折行。
+    // 流式输出时表格每帧都会变长：按单元格文本缓存测量结果，避免整表重复 measure（卡顿主因之一）。
+    val cellWidthCache = remember { HashMap<String, Int>() }
     val colWidthsPx = remember(header, rows, colCount, measurer, density, headerStyle, bodyStyle) {
         val padPx = with(density) { TableCellHPad.toPx() }
         val minPx = with(density) { TableMinColWidth.toPx() }
         val maxPx = with(density) { TableMaxColWidth.toPx() }
+        if (cellWidthCache.size > 4096) cellWidthCache.clear()
+        fun measureCached(prefix: Char, text: AnnotatedString, style: TextStyle): Int =
+            cellWidthCache.getOrPut("$prefix|${text.text}") {
+                measurer.measure(text, style = style, softWrap = false).size.width
+            }
         List(colCount) { index ->
-            val headerPx = header.getOrNull(index)?.let {
-                measurer.measure(it, style = headerStyle, softWrap = false).size.width
-            } ?: 0
+            val headerPx = header.getOrNull(index)?.let { measureCached('h', it, headerStyle) } ?: 0
             val bodyPx = rows.maxOfOrNull { row ->
-                row.getOrNull(index)?.let {
-                    measurer.measure(it, style = bodyStyle, softWrap = false).size.width
-                } ?: 0
+                row.getOrNull(index)?.let { measureCached('b', it, bodyStyle) } ?: 0
             } ?: 0
             (maxOf(headerPx, bodyPx) + padPx).coerceIn(minPx, maxPx)
         }
