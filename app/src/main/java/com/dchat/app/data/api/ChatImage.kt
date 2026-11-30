@@ -51,30 +51,40 @@ object ChatImage {
     /**
      * 本地图片路径 → 可直接放进 source.data 的 base64。
      * 文件不存在 / 读取失败 / 无法解码时返回 null，由调用方跳过并统计失败张数。
+     *
+     * 多轮工具调用会把同一批历史图片反复编码：按「路径+大小+修改时间」做内存缓存，
+     * 否则每轮请求前都重新读文件 + Base64（大图时一轮就是好几秒，直接卡住主线程）。
      */
+    private val cache = android.util.LruCache<String, EncodedChatImage>(16)
+
+    private fun cacheKey(file: File): String =
+        "${file.absolutePath}|${file.length()}|${file.lastModified()}"
+
     fun encode(path: String): EncodedChatImage? = try {
         val file = File(path)
         if (!file.isFile || file.length() <= 0L) {
             null
         } else {
-            var bytes = file.readBytes()
-            var mediaType = sniffMediaType(bytes)
-            val overSize = bytes.size.toLong() > MAX_INLINE_BYTES
-            val overEdge = !overSize && maxEdge(bytes) > MAX_EDGE
-            if (mediaType == null || overSize || overEdge) {
-                // 不在官方支持格式里 / 超过大小或边长上限：重压成 JPEG 再发，避免服务端直接 400
-                val jpeg = compressToJpeg(bytes, MAX_EDGE)
-                if (jpeg == null || jpeg.isEmpty()) {
+            val key = cacheKey(file)
+            cache.get(key) ?: run {
+                var bytes = file.readBytes()
+                var mediaType = sniffMediaType(bytes)
+                val overSize = bytes.size.toLong() > MAX_INLINE_BYTES
+                val overEdge = !overSize && maxEdge(bytes) > MAX_EDGE
+                val result = if (mediaType == null || overSize || overEdge) {
+                    // 不在官方支持格式里 / 超过大小或边长上限：重压成 JPEG 再发，避免服务端直接 400
+                    val jpeg = compressToJpeg(bytes, MAX_EDGE)
+                    if (jpeg == null || jpeg.isEmpty()) {
+                        null
+                    } else {
+                        EncodedChatImage("image/jpeg", Base64.encodeToString(jpeg, Base64.NO_WRAP))
+                    }
+                } else if (bytes.isEmpty()) {
                     null
                 } else {
-                    bytes = jpeg
-                    mediaType = "image/jpeg"
                     EncodedChatImage(mediaType, Base64.encodeToString(bytes, Base64.NO_WRAP))
                 }
-            } else if (bytes.isEmpty()) {
-                null
-            } else {
-                EncodedChatImage(mediaType, Base64.encodeToString(bytes, Base64.NO_WRAP))
+                result?.also { cache.put(key, it) }
             }
         }
     } catch (e: Exception) {

@@ -173,6 +173,12 @@ data class AppSettings(
     val bgImage: String? = null,
     /** 0 铺满 / 1 拉伸 / 2 截取 */
     val bgScale: Int = 0,
+    /** 截取模式：用户选择的缩放与平移（0.5 居中） */
+    val bgCropZoom: Float = 1f,
+    val bgCropX: Float = 0.5f,
+    val bgCropY: Float = 0.5f,
+    /** 每次换图自增，用于预览/聊天页强制重新解码+重绘（旧路径同名文件也能刷新） */
+    val bgImageVersion: Long = 0L,
     val bgPreset: Int = 0,
     /** 界面语言：en / ja / zh / ko（见 ui/lang/AppLanguage） */
     val language: String = "zh",
@@ -206,6 +212,21 @@ class AppState(private val ctx: Context) {
 
     var conversations: List<Conversation> by mutableStateOf(loadConversations())
         private set
+
+    // 会话持久化改成「后台单线程 + 去抖」：长会话时主线程同步 build 全量 JSON + fsync 会卡 0.3~2s，
+    // 典型表现就是工具调用轮次之间正文流式输出卡顿。250ms 内的多次变更只写最后一次。
+    private val persistExec = java.util.concurrent.ScheduledThreadPoolExecutor(1) { r ->
+        Thread(r, "convo-persist").apply { isDaemon = true }
+    }
+    private val pendingPersist =
+        java.util.concurrent.atomic.AtomicReference<java.util.concurrent.ScheduledFuture<*>?>(null)
+
+    /** 立即把当前会话提交到后台写线程（App 退到后台/退出时调用，避免去抖窗口内丢数据） */
+    fun flushConversations() {
+        val snapshot = conversations
+        pendingPersist.getAndSet(null)?.cancel(false)
+        runCatching { persistExec.execute { runCatching { writeConversations(snapshot) } } }
+    }
 
     var currentId: String? by mutableStateOf(
         prefs.getString("currentId", null)?.takeIf { id -> conversations.any { it.id == id } }
@@ -539,6 +560,10 @@ class AppState(private val ctx: Context) {
             modelAvatar = prefs.getString("modelAvatar", null),
             bgImage = prefs.getString("bgImage", null),
             bgScale = prefs.getInt("bgScale", 0),
+            bgCropZoom = prefs.getFloat("bgCropZoom", 1f),
+            bgCropX = prefs.getFloat("bgCropX", 0.5f),
+            bgCropY = prefs.getFloat("bgCropY", 0.5f),
+            bgImageVersion = prefs.getLong("bgImageVersion", 0L),
             bgPreset = prefs.getInt("bgPreset", 0),
             language = prefs.getString("language", "zh") ?: "zh",
             region = prefs.getString("region", "cn") ?: "cn",
@@ -573,6 +598,10 @@ class AppState(private val ctx: Context) {
             .putString("modelAvatar", s.modelAvatar)
             .putString("bgImage", s.bgImage)
             .putInt("bgScale", s.bgScale)
+            .putFloat("bgCropZoom", s.bgCropZoom)
+            .putFloat("bgCropX", s.bgCropX)
+            .putFloat("bgCropY", s.bgCropY)
+            .putLong("bgImageVersion", s.bgImageVersion)
             .putInt("bgPreset", s.bgPreset)
             .putString("language", s.language)
             .putString("region", s.region)
@@ -660,6 +689,20 @@ class AppState(private val ctx: Context) {
     }
 
     private fun persistConversations() {
+        val snapshot = conversations
+        pendingPersist.getAndSet(null)?.cancel(false)
+        runCatching {
+            pendingPersist.set(
+                persistExec.schedule(
+                    { runCatching { writeConversations(snapshot) } },
+                    250,
+                    java.util.concurrent.TimeUnit.MILLISECONDS
+                )
+            )
+        }
+    }
+
+    private fun writeConversations(conversations: List<Conversation>) {
         try {
             val arr = JSONArray()
             conversations.forEach { c ->
@@ -752,6 +795,14 @@ private fun parseSteps(arr: JSONArray?): List<Step> {
         when (o.optString("type")) {
             "thinking" -> out.add(Step.Thinking(o.optString("text")))
             "text" -> out.add(Step.Text(o.optString("text")))
+            "location" -> out.add(
+                Step.Location(
+                    lat = o.optDouble("lat", 0.0),
+                    lng = o.optDouble("lng", 0.0),
+                    place = o.optString("place"),
+                    detail = o.optString("detail")
+                )
+            )
             "search" -> out.add(
                 Step.Search(
                     queries = strList(o.optJSONArray("queries")),
@@ -809,6 +860,13 @@ private fun stepsToJson(steps: List<Step>): JSONArray {
         when (s) {
             is Step.Thinking -> { o.put("type", "thinking"); o.put("text", s.text) }
             is Step.Text -> { o.put("type", "text"); o.put("text", s.text) }
+            is Step.Location -> {
+                o.put("type", "location")
+                o.put("lat", s.lat)
+                o.put("lng", s.lng)
+                o.put("place", s.place)
+                o.put("detail", s.detail)
+            }
             is Step.Search -> {
                 o.put("type", "search")
                 o.put("queries", JSONArray(s.queries))

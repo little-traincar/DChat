@@ -159,6 +159,10 @@ data class ChatStr(
     val locationLabel: String,
     val locationUnknown: String,
     val locationOpenFailed: String,
+    /** 内置地图页：在外部地图 App 打开 */
+    val mapOpenExternal: String,
+    /** 内置地图页：瓦片加载失败 */
+    val mapLoadFailed: String,
     val locationSendTitle: String,
     val locationSendHint: String,
     val locationSendAction: String,
@@ -255,6 +259,8 @@ data class ChatStr(
     val toolOffFileParse: String,
     /** 图片理解关闭时追加给模型的说明：%d = 张数 */
     val modelImageUnderstandOff: String,
+    /** 用户附件已复制到工作区时追加给模型的路径清单：%s = 相对路径列表 */
+    val attachmentsSaved: String,
     val toolOffAsr: String,
     val toolOffTts: String,
     val toolOffLocation: String,
@@ -511,6 +517,9 @@ data class MiscStr(
     val restoreDefault: String,
     val pureColor: String,
     val backgroundHint: String,
+    /** 截取模式提示：拖动/双指缩放选择区域 */
+    val backgroundCropHint: String,
+    val backgroundResetCrop: String,
     // 文件解析
     val fileNameUnnamed: String,
     val fileUnsupported: String,

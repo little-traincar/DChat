@@ -33,6 +33,14 @@ sealed class Step {
 
     data class Text(val text: String = "") : Step()
 
+    /** 位置卡片（模型通过 local.share_location 发送） */
+    data class Location(
+        val lat: Double = 0.0,
+        val lng: Double = 0.0,
+        val place: String = "",
+        val detail: String = ""
+    ) : Step()
+
     /**
      * 客户端工具调用（第三期：文件解析 / OCR 等）。
      * 时间线里渲染成可折叠卡片；args/result/error 只存短摘要，不存大段原文。

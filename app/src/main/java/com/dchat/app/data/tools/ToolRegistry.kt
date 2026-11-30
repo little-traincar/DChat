@@ -66,6 +66,7 @@ object ToolRegistry {
     private const val ID_SAFETY = "server.safety"
     private const val ID_TITLE = "server.title"
     private const val ID_LOCATION = "local.location"
+    private const val ID_SHARE_LOCATION = "local.share_location"
     private const val ID_CAMERA = "local.camera"
     private const val ID_GALLERY = "local.gallery"
     private const val ID_PYTHON = "local.python"
@@ -624,6 +625,15 @@ dchat.runAsync("get_weather",'{"city":"广州"}',"boot");
             needs = setOf("LOCATION")
         ),
         localTool(
+            ID_SHARE_LOCATION, "share_location",
+            "往当前会话发一张位置卡片。参数：place（地点名，自动地理编码）或 lat/lng（坐标），可选 detail 详情。" +
+                "用户说「发个定位 / 把我这里的位置发给你 / 发位置卡片」时调用；想发自己当前位置可先调 local.location 拿坐标再传 lat/lng。",
+            minMode = ToolMode.READ_ONLY,
+            needs = emptySet(),
+            enabled = true,
+            paramsSchema = """{"type":"object","properties":{"place":{"type":"string","description":"地点名称（如：成都武侯区天府广场），与 lat/lng 二选一"},"lat":{"type":"number","description":"纬度"},"lng":{"type":"number","description":"经度"},"detail":{"type":"string","description":"补充地址/备注"}},"additionalProperties":false}"""
+        ),
+        localTool(
             ID_CAMERA, "拍照",
             "调用相机拍摄一张照片，返回照片文件供后续识别或发送（需相机权限）。",
             needs = setOf("CAMERA"),
@@ -716,6 +726,7 @@ dchat.runAsync("get_weather",'{"city":"广州"}',"boot");
             "生成一张或多张高质量图片（默认豆包 Seedream 5.0 Pro；可切千问 qwen-image-3.0-pro 或设置里的自定义 OpenAI 兼容通道）。"
                 + "图内文字用 text_lines 逐字给出；默认竖版 2:3；默认 1 张，用户要多张候选才传 count；"
                 + "图生图传 image（会话工作区相对路径 / http(s) URL / data URI）。"
+                + "用户消息附带的图片会被复制到工作区 uploads/ 下（提示里会给出相对路径），可直接作为 image 参数。"
                 + "调用前若用户没说清视觉风格、配色或图内文字，先问用户。",
             needs = setOf("NET"),
             minMode = ToolMode.WORKSPACE_WRITE,

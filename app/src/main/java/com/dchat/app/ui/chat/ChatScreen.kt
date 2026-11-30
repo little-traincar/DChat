@@ -184,6 +184,7 @@ import com.dchat.app.ui.lang.isDefaultChatTitle
 import com.dchat.app.ui.lang.money
 import com.dchat.app.ui.theme.LocalColors
 import com.dchat.app.ui.theme.brandGradient
+import com.dchat.app.ui.theme.Wallpaper
 import com.dchat.app.ui.theme.defaultWall
 import com.dchat.app.ui.voice.AsrEngine
 import com.dchat.app.ui.voice.AsrStatus
@@ -215,6 +216,8 @@ fun ChatScreen(
     onOpenFiles: (String) -> Unit = {},
     /** 工具结果卡「打开」：进工具页面（v3 多页 / v2 单页，版本分发在 ToolUiScreen 内） */
     onOpenToolUi: (String) -> Unit = {},
+    /** 位置卡片点开：进内置地图页 */
+    onOpenMap: (Double, Double, String, String) -> Unit = { _, _, _, _ -> },
     /** 过渡兼容：旧 MainActivity 只有无参入口 */
     onOpenSessionFiles: () -> Unit = {}
 ) {
@@ -965,6 +968,7 @@ LaunchedEffect(listState, app.currentId) {
                         is Step.Fetch -> st.results.size + st.url.length
                         is Step.Download -> st.filePath.length + st.note.length
                         is Step.ToolCall -> st.toolName.length + st.args.length + st.result.length + st.error.length
+                        is Step.Location -> 0
                     }
                 }
             }
@@ -1066,12 +1070,14 @@ val reminderText = if (s0.apiKey.isNotBlank() && lastReminderKey != reminderKey)
             ""
         }
         // 历史上下= 文本（modelContent：位置转说明文字 本地图片路径        // 图片不再变成「（用户附了 N 张图片）」文字，而是真正编码image 内容块发给模
-val historyMsgs = messages.filter {
+        val historyMsgs = messages.filter {
             replayModelText(it).isNotBlank() ||
                 (it.fromMe && (it.images.isNotEmpty() || it.docs.isNotEmpty()))
         }
         // 历史图片只重放最近几条「带图用户消息」：官方限制请求8 MiB、单请求 00 张，
         // 全部历史都带图既没必要也容易超限；最近几轮足以保持多轮问图的连续
+        // 全部历史带图消息都重放（模型能回看很多轮之前的图）；编码结果有内存缓存，
+        // 重复轮次不会重复读文件/Base64，总量仍受 ChatImage.MAX_TOTAL_BYTES 预算限制。
         val replayImageIds = historyMsgs
             .filter { it.fromMe && it.images.isNotEmpty() }
             .map { it.id }
@@ -1110,7 +1116,14 @@ val historyMsgs = messages.filter {
             reminderKey = if (reminderText.isNotBlank()) reminderKey else "",
             at = System.currentTimeMillis()
         )
-        val modelPrompt = modelContent(userMsg)
+        // 用户附件本来只在 filesDir/chat_images，工具沙箱读不到：复制进会话工作区 uploads/，
+        // 并把相对路径写进 modelText，模型才能把路径传给 local.imagegen / python / fs。
+        val attachmentPaths = if (images.isEmpty()) emptyList() else runCatching {
+            copyUserImagesToWorkspace(ctx, app.currentId, images)
+        }.getOrDefault(emptyList())
+        val modelPromptBase = modelContent(userMsg)
+        val modelPrompt = if (attachmentPaths.isEmpty()) modelPromptBase else
+            modelPromptBase + "\n\n" + L.format(L.chat.attachmentsSaved, attachmentPaths.joinToString("\n") { "- $it" })
         val cacheTurnNo = messages.count { it.fromMe } + 1
         app.addMessage(userMsg.copy(modelText = modelPrompt))
         val aiId = System.nanoTime()
@@ -1172,7 +1185,7 @@ if (s0.apiKey.isBlank()) {
 if (!done && refusal != null) return
             // 流式时按 ~30fps 节流，避免每chunk 都重建整张列
 val now = android.os.SystemClock.elapsedRealtime()
-            if (!done && now - lastPushAt < 66) return
+            if (!done && now - lastPushAt < 16) return
             lastPushAt = now
             // 只把本帧有增量的块从缓冲刷进 steps（每块一次 toString，不再逐 delta 拼接）
             if (dirtyBlocks.isNotEmpty()) {
@@ -1902,6 +1915,31 @@ val ToolLoop = object {
                         } else if (spec?.id == "local.web_fetch" && ok && webSources.isNotEmpty()) {
                             // 与旧服务端联网工具一致的「打开链接」卡片
                             steps.add(Step.Fetch(url = webUrl, results = webSources))
+                        } else if (spec?.id == LocalToolRunner.SHARE_LOCATION && ok) {
+                            // 模型发位置：输出是 {"__card":"location",...}，转成时间线里的位置卡片
+                            val card = runCatching { JSONObject(output) }.getOrNull()
+                            val la = card?.optDouble("lat", Double.NaN) ?: Double.NaN
+                            val ln = card?.optDouble("lng", Double.NaN) ?: Double.NaN
+                            if (!la.isNaN() && !ln.isNaN()) {
+                                steps.add(
+                                    Step.Location(
+                                        lat = la,
+                                        lng = ln,
+                                        place = card?.optString("place").orEmpty(),
+                                        detail = card?.optString("detail").orEmpty()
+                                    )
+                                )
+                            } else {
+                                steps.add(
+                                    Step.ToolCall(
+                                        toolId = spec?.id ?: u.name,
+                                        toolName = displayName,
+                                        args = u.inputJson.take(500),
+                                        result = output.take(4000),
+                                        durationMs = elapsed
+                                    )
+                                )
+                            }
                         } else {
                             steps.add(
                                 Step.ToolCall(
@@ -2317,6 +2355,7 @@ IconBtn(Icons.Rounded.Shield, {
                     items(messages, key = { it.id }) { m ->
                         MessageRow(
                             m = m,
+                            onOpenMap = onOpenMap,
                             myAvatar = s.myAvatar,
                             modelAvatar = s.modelAvatar,
                             onWall = hasWall,
@@ -2634,7 +2673,8 @@ val pendingApproval = ToolApproval.pending
                                 detail = loc.detail,
                                 lat = loc.lat,
                                 lng = loc.lng,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxWidth(),
+                                onOpenMap = onOpenMap
                             )
                         }
                         Spacer(Modifier.height(10.dp))
@@ -2708,12 +2748,14 @@ private fun ChatWall(app: AppState) {
     val c = LocalColors.current
     Box(Modifier.fillMaxSize().background(c.bg)) {
         if (s.bgImage != null) {
-            val bmp = remember(s.bgImage) { bitmapOf(s.bgImage) }
+            val bmp = remember(s.bgImage, s.bgImageVersion) { bitmapOf(s.bgImage) }
             if (bmp != null) {
-                androidx.compose.foundation.Image(
+                Wallpaper(
                     bitmap = bmp,
-                    contentDescription = null,
-                    contentScale = if (s.bgScale == 1) ContentScale.FillBounds else ContentScale.Crop,
+                    mode = s.bgScale,
+                    zoom = s.bgCropZoom,
+                    cropX = s.bgCropX,
+                    cropY = s.bgCropY,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -2878,7 +2920,9 @@ private fun MessageRow(
     /** 1.0.3：生图占位卡的开始时刻（elapsedRealtime 毫秒）；0 = 不显示已用时 */
     generatingStartedAt: Long = 0L,
     /** 1.0.3：生图占位卡里的「取消」，调用现有 stop()；null = 不显示按钮 */
-    onStopGenerating: (() -> Unit)? = null
+    onStopGenerating: (() -> Unit)? = null,
+    /** 位置卡片：进内置地图页 */
+    onOpenMap: (Double, Double, String, String) -> Unit = { _, _, _, _ -> }
 ) {
     val c = LocalColors.current
     val L = LocalStrings.current
@@ -2899,7 +2943,8 @@ private fun MessageRow(
                     lat = m.lat ?: 0.0,
                     lng = m.lng ?: 0.0,
                     modifier = Modifier.widthIn(max = 280.dp),
-                    text = m.text
+                    text = m.text,
+                    onOpenMap = onOpenMap
                 )
             } else {
                 Box(
@@ -2943,7 +2988,8 @@ VoiceMessageBubble(
                         failed = voiceFailed,
                         onClick = onVoiceClick,
                         onToggleText = onToggleVoiceText,
-                        onOpenToolUi = onOpenToolUi
+                        onOpenToolUi = onOpenToolUi,
+                        onOpenMap = onOpenMap
                     )
                 } else {
                     if (m.steps.isNotEmpty()) {
@@ -2954,14 +3000,35 @@ VoiceMessageBubble(
                                 .background(c.bg2)
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
                         ) {
-                            StepTimeline(
-                                m.steps,
-                                m.status == ChatMsg.STATUS_WIP,
-                                onOpenImage,
-                                generatingStartedAt = generatingStartedAt,
-                                onStopGenerating = onStopGenerating,
-                                onOpenToolUi = onOpenToolUi
-                            )
+                            val streamingNow = m.status == ChatMsg.STATUS_WIP
+                            if (streamingNow && m.steps.size > 1) {
+                                val stableSteps = remember(m.steps.size) { m.steps.dropLast(1) }
+                                val lastStep = m.steps.last()
+                                StepTimeline(
+                                    stableSteps, false, onOpenImage,
+                                    generatingStartedAt = generatingStartedAt,
+                                    onStopGenerating = onStopGenerating,
+                                    onOpenToolUi = onOpenToolUi,
+                                    onOpenMap = onOpenMap
+                                )
+                                StepTimeline(
+                                    listOf(lastStep), true, onOpenImage,
+                                    generatingStartedAt = generatingStartedAt,
+                                    onStopGenerating = onStopGenerating,
+                                    onOpenToolUi = onOpenToolUi,
+                                    onOpenMap = onOpenMap
+                                )
+                            } else {
+                                StepTimeline(
+                                    m.steps,
+                                    streamingNow,
+                                    onOpenImage,
+                                    generatingStartedAt = generatingStartedAt,
+                                    onStopGenerating = onStopGenerating,
+                                    onOpenToolUi = onOpenToolUi,
+                                    onOpenMap = onOpenMap
+                                )
+                            }
                         }
                     } else {
                         Column(
@@ -3108,12 +3175,17 @@ private fun LocationMessageCard(
     lat: Double,
     lng: Double,
     modifier: Modifier = Modifier,
-    text: String = ""
+    text: String = "",
+    onOpenMap: ((Double, Double, String, String) -> Unit)? = null
 ) {
     val c = LocalColors.current
     val L = LocalStrings.current
     val ctx = LocalContext.current
     fun openMap() {
+        if (onOpenMap != null) {
+            onOpenMap(lat, lng, place, detail)
+            return
+        }
         val label = place.ifBlank { detail }.ifBlank { L.chat.locationLabel }
         val geo = Uri.parse("geo:$lat,$lng?q=$lat,$lng(${Uri.encode(label)})")
         try {
@@ -3181,6 +3253,29 @@ private fun LocationMessageCard(
 
 /* ---------------- 待发送图片缩略图 ---------------- */
 
+/** 用户附件（filesDir/chat_images）复制到会话工作区 uploads/，让 imagegen/python/fs 等工具可读。 */
+private fun copyUserImagesToWorkspace(
+    ctx: android.content.Context,
+    conversationId: String?,
+    images: List<String>
+): List<String> {
+    if (conversationId.isNullOrBlank() || images.isEmpty()) return emptyList()
+    val uploads = File(FileTools.workspaceDir(ctx, conversationId), "uploads").apply { mkdirs() }
+    return images.mapNotNull { raw ->
+        runCatching {
+            val src = File(raw)
+            if (!src.isFile || src.length() <= 0L) return@runCatching null
+            var name = src.name
+            var dst = File(uploads, name)
+            if (dst.isFile && dst.length() != src.length()) {
+                name = "${src.nameWithoutExtension}-${System.currentTimeMillis()}.${src.extension}"
+                dst = File(uploads, name)
+            }
+            if (!dst.isFile) src.copyTo(dst, overwrite = false)
+            "uploads/$name"
+        }.getOrNull()
+    }
+}
 @Composable
 private fun PendingImageStrip(images: List<String>, onRemove: (Int) -> Unit) {
     val c = LocalColors.current
@@ -3232,7 +3327,8 @@ private fun VoiceMessageBubble(
     failed: Boolean,
     onClick: () -> Unit,
     onToggleText: () -> Unit = {},
-    onOpenToolUi: (String) -> Unit = {}
+    onOpenToolUi: (String) -> Unit = {},
+    onOpenMap: (Double, Double, String, String) -> Unit = { _, _, _, _ -> }
 ) {
     val c = LocalColors.current
     val L = LocalStrings.current
@@ -3312,16 +3408,29 @@ private fun VoiceMessageBubble(
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 if (m.steps.isNotEmpty()) {
-                    StepTimeline(
-                        m.steps,
-                        m.status == ChatMsg.STATUS_WIP,
-                        onOpenToolUi = onOpenToolUi
-                    )
+                    val streamingNow = m.status == ChatMsg.STATUS_WIP
+                    if (streamingNow && m.steps.size > 1) {
+                        // 流式时冻结已完成的步骤（只有步骤数变化才重组），只让最后一步跟着文本更新：
+                        // 否则每个 chunk 都会重排整条工具时间线，工具调用越多越卡。
+                        val stableSteps = remember(m.steps.size) { m.steps.dropLast(1) }
+                        val lastStep = m.steps.last()
+                        StepTimeline(stableSteps, false, onOpenToolUi = onOpenToolUi, onOpenMap = onOpenMap)
+                        StepTimeline(listOf(lastStep), true, onOpenToolUi = onOpenToolUi, onOpenMap = onOpenMap)
+                    } else {
+                        StepTimeline(
+                            m.steps,
+                            streamingNow,
+                            onOpenToolUi = onOpenToolUi,
+                            onOpenMap = onOpenMap
+                        )
+                    }
                 } else {
-                    MarkdownText(
-                        m.text,
-                        color = if (m.status == ChatMsg.STATUS_FAILED) c.danger else c.text1
-                    )
+                    val txtColor = if (m.status == ChatMsg.STATUS_FAILED) c.danger else c.text1
+                    if (m.status == ChatMsg.STATUS_WIP) {
+                        StreamingMarkdownText(m.text, color = txtColor, showCursor = true)
+                    } else {
+                        MarkdownText(m.text, color = txtColor)
+                    }
                 }
             }
         }
@@ -3381,7 +3490,9 @@ private fun StepTimeline(
     /** 1.0.3：生图占位卡上的「取消」 */
     onStopGenerating: (() -> Unit)? = null,
     /** 工具结果卡「打开」：进该工具的 UI 页面（v3 多页 / v2 单页） */
-    onOpenToolUi: (String) -> Unit = {}
+    onOpenToolUi: (String) -> Unit = {},
+    /** 位置卡片：进内置地图页 */
+    onOpenMap: (Double, Double, String, String) -> Unit = { _, _, _, _ -> }
 ) {
     val c = LocalColors.current
     val L = LocalStrings.current
@@ -3433,18 +3544,23 @@ private fun StepTimeline(
                 )
 
                 is Step.ToolCall -> {
-                    CollapsibleStep(
-                        icon = Icons.Rounded.Build,
-                        title = L.format(L.chat.toolCallTitle, st.toolName.ifBlank { st.toolId }),
-                        body = buildString {
+                    // 工具参数/结果可能是几十 KB 的 HTML/JSON：只构造一次，别每次重组都 buildString
+                    val toolBody = remember(st.args, st.result, st.error, st.durationMs, L.chat.toolCallArgs) {
+                        buildString {
                             if (st.args.isNotBlank()) append(L.format(L.chat.toolCallArgs, st.args)).append('\n')
                             if (st.result.isNotBlank()) append(L.format(L.chat.toolCallResult, st.result)).append('\n')
                             if (st.durationMs > 0) append(L.format(L.chat.toolCallDuration, st.durationMs))
-                        }.trim(),
+                        }.trim()
+                    }
+                    val toolErrorLine = remember(st.error, L.chat.toolCallError) {
+                        if (st.error.isNotBlank()) L.format(L.chat.toolCallError, st.error) else ""
+                    }
+                    CollapsibleStep(
+                        icon = Icons.Rounded.Build,
+                        title = L.format(L.chat.toolCallTitle, st.toolName.ifBlank { st.toolId }),
+                        body = toolBody,
                         failed = st.error.isNotBlank(),
-                        errorLine = if (st.error.isNotBlank()) {
-                            L.format(L.chat.toolCallError, st.error)
-                        } else ""
+                        errorLine = toolErrorLine
                     )
                     // 1.0.3：Python/用户工具输出 >64KB 时完整内容已落盘，给一个可点入口看全文
                     val fullPath = st.outputPath
@@ -3497,6 +3613,17 @@ private fun StepTimeline(
                     }
                 }
 
+                is Step.Location -> {
+                    LocationMessageCard(
+                        place = st.place,
+                        detail = st.detail,
+                        lat = st.lat,
+                        lng = st.lng,
+                        modifier = Modifier.widthIn(max = 300.dp),
+                        onOpenMap = onOpenMap
+                    )
+                }
+
                 is Step.Text -> {
                     // 连续text 块其实是同一条回答（工具轮次把它切成了多块）                    // 分开渲染会在接缝处多出换段落，所以合并后一次渲
 val sb = StringBuilder()
@@ -3505,11 +3632,12 @@ val sb = StringBuilder()
                         sb.append((steps[j] as Step.Text).text)
                         j++
                     }
-                    MarkdownText(
-                        sb.toString(),
-                        color = c.text1,
-                        showCursor = streaming && j - 1 == steps.lastIndex
-                    )
+                    val streamingLastText = streaming && j - 1 == steps.lastIndex
+                    if (streamingLastText) {
+                        StreamingMarkdownText(sb.toString(), color = c.text1, showCursor = true)
+                    } else {
+                        MarkdownText(sb.toString(), color = c.text1)
+                    }
                     i = j - 1
                 }
             }

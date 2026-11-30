@@ -24,6 +24,7 @@ object LocalToolRunner {
     const val WEB_FETCH = "local.web_fetch"
     const val TOOL_LIST = "local.tool_list"
     const val WEB_WRITE = "local.web_write"
+    const val SHARE_LOCATION = "local.share_location"
     /** 第五期：让模型自己创建 / 注册用户工具（写 entry.py + tool.json 并挂到注册表） */
     const val TOOL_CREATE = "local.tool_create"
 
@@ -34,6 +35,7 @@ object LocalToolRunner {
             toolId == WEB_FETCH ||
             toolId == TOOL_LIST ||
             toolId == WEB_WRITE ||
+            toolId == SHARE_LOCATION ||
             toolId == TOOL_CREATE ||
             toolId.startsWith(FS_PREFIX) ||
             toolId.startsWith(BG_PREFIX) ||
@@ -71,6 +73,7 @@ object LocalToolRunner {
                     WebTools.run(context, toolId, argsJson, conversationId ?: "preview")
                 TOOL_LIST -> toolListResult(normalized)
                 WEB_WRITE -> WebWriteTool.run(context, argsJson)
+                SHARE_LOCATION -> ShareLocationTool.run(context, argsJson)
                 IMAGEGEN -> ImageGenTool.run(
                     context = context,
                     argsJson = argsJson,

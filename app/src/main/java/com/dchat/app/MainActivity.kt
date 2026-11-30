@@ -37,9 +37,15 @@ import com.dchat.app.ui.theme.DchatTheme
 import com.dchat.app.ui.tools.ToolUiScreen
 import com.dchat.app.ui.usage.UsageScreen
 
-enum class Screen { Chat, Settings, Background, Browser, Usage, ToolUi, BgTasks, Schedule, Files }
+enum class Screen { Chat, Settings, Background, Browser, Usage, ToolUi, BgTasks, Schedule, Files, Map }
+
+/** 内置地图页参数 */
+private data class MapTarget(val lat: Double, val lng: Double, val place: String, val detail: String)
 
 class MainActivity : ComponentActivity() {
+
+    /** 退到后台时把会话刷盘（流式持久化已改后台去抖写入） */
+    private var appStateRef: AppState? = null
 
     // 前台/后台可见性：可见时后台任务只在进程内跑，不起前台服务
     // （避免主线程繁忙时 startForegroundService 5 秒看门狗超时，见 BgTasks.setAppVisible）
@@ -50,6 +56,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         BgTasks.setAppVisible(this, false)
+        appStateRef?.flushConversations()
         super.onStop()
     }
 
@@ -58,12 +65,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         val app = AppState(applicationContext)
+        appStateRef = app
 
         setContent {
             val stack = remember { mutableStateListOf<Screen>() }
             val current = stack.lastOrNull() ?: Screen.Chat
             var browserUrl by remember { mutableStateOf("https://www.bing.com") }
             var toolUiTarget by remember { mutableStateOf<String?>(null) }
+            var mapTarget by remember { mutableStateOf<MapTarget?>(null) }
             // 「当前会话的文件」页面：打开时固定传当前会话 id，页面内不再提供切换会话入口
             var filesConversationId by remember { mutableStateOf<String?>(null) }
             /** ChatScreen 通过 onOpenFiles(conversationId) 调用（签名见交付说明） */
@@ -157,8 +166,27 @@ class MainActivity : ComponentActivity() {
                             onOpenToolUi = { toolId ->
                                 toolUiTarget = toolId
                                 stack.add(Screen.ToolUi)
+                            },
+                            onOpenMap = { la, ln, p, d ->
+                                mapTarget = MapTarget(la, ln, p, d)
+                                stack.add(Screen.Map)
                             }
                         )
+
+                        Screen.Map -> {
+                            val t = mapTarget
+                            if (t == null) {
+                                stack.removeAt(stack.lastIndex)
+                            } else {
+                                com.dchat.app.ui.chat.MapScreen(
+                                    lat = t.lat,
+                                    lng = t.lng,
+                                    place = t.place,
+                                    detail = t.detail,
+                                    onBack = { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) }
+                                )
+                            }
+                        }
 
                         Screen.BgTasks -> BgTaskScreen(
                             app = app,

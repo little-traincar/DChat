@@ -1,8 +1,8 @@
 # DChat
 
-原生 Android 的 DeepSeek 客户端。**没有 WebView、没有 H5**，所有界面由 Jetpack Compose 原生绘制。
+原生 Android 的 DeepSeek 客户端。App 本体界面由 Jetpack Compose 原生绘制；工具页为 WebView + Python 后端（无外部 H5 站点）。
 
-> 当前版本：**1.0.11**（`versionCode 13`）
+> 当前版本：**1.0.16**（`versionCode 18`）
 > 设计文档：[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)（架构总览）、[`docs/PLAN.md`](docs/PLAN.md)（决策记录 D1–D91）
 
 ## 特性

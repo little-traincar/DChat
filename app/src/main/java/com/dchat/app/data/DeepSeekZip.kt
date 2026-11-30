@@ -220,6 +220,15 @@ object DeepSeekZip {
                     hasResponse = true
                 }
 
+                is Step.Location -> {
+                    out.put(
+                        JSONObject()
+                            .put("type", "RESPONSE")
+                            .put("content", "[位置] {step.place} ({step.lat}, {step.lng})")
+                    )
+                    hasResponse = true
+                }
+
                 is Step.Search -> {
                     val results = JSONArray()
                     step.results.forEach { s ->

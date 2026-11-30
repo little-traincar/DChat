@@ -64,6 +64,56 @@ private sealed interface MdBlock {
     data object Gap : MdBlock
 }
 
+/**
+ * 流式专用渲染：把已完成段落（空行分隔、代码块外）缓存成独立 MarkdownText，
+ * 每帧只重新解析/排版最后一段 tail，避免长回答每个 chunk 都全篇重解析（卡顿主因）。
+ */
+@Composable
+fun StreamingMarkdownText(
+    text: String,
+    color: Color,
+    fontSize: TextUnit = 14.5.sp,
+    showCursor: Boolean = false
+) {
+    val split = remember(text) { splitForStreaming(text) }
+    Column(Modifier.fillMaxWidth()) {
+        split.stable.forEach { part ->
+            androidx.compose.runtime.key(part) {
+                MarkdownText(part, color, fontSize)
+            }
+        }
+        if (split.tail.isNotBlank()) {
+            MarkdownText(split.tail, color, fontSize, showCursor = showCursor)
+        }
+    }
+}
+
+private class StreamingSplit(val stable: List<String>, val tail: String)
+
+private fun splitForStreaming(text: String): StreamingSplit {
+    if (text.length < 300) return StreamingSplit(emptyList(), text)
+    val stable = ArrayList<String>()
+    var start = 0
+    var i = 0
+    var fence = false
+    while (i < text.length) {
+        if (text.startsWith("```", i)) {
+            fence = !fence
+            i += 3
+            continue
+        }
+        if (!fence && text.startsWith("\n\n", i)) {
+            val end = i + 2
+            stable.add(text.substring(start, end))
+            start = end
+            i = end
+            continue
+        }
+        i++
+    }
+    return StreamingSplit(stable, text.substring(start))
+}
+
 @Composable
 fun MarkdownText(
     text: String,
